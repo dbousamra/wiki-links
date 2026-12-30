@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8'/></svg>">
+<style>
+* { box-sizing: border-box; margin: 0; }
+body { font: 17px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #000; background: #fff; max-width: 480px; margin: 0 auto; padding: 28px 16px 64px; }
+h1 { font-size: 32px; line-height: 1.1; letter-spacing: -.03em; margin-bottom: 10px; text-wrap: balance; }
+ol { list-style: none; padding: 0; }
+#path { margin-top: 28px; }
+li { padding: 10px 0; border-top: 1px solid #000; }
+li b { font-size: 20px; display: block; line-height: 1.25; }
+#goal { border-bottom: 1px solid #000; margin-bottom: 16px; }
+small { font-size: 14px; }
+input { font: inherit; font-size: 20px; width: 100%; padding: 14px 12px; border: 2px solid #000; border-radius: 0; background: #fff; color: #000; }
+input:focus { outline: 2px solid #000; }
+input:disabled { opacity: .35; }
+button { font: inherit; color: inherit; background: none; border: 0; border-radius: 0; cursor: pointer; padding: 10px 0; min-height: 44px; text-decoration: underline; text-underline-offset: 3px; touch-action: manipulation; }
+button:focus-visible, a:focus-visible { outline: 3px solid #000; outline-offset: 2px; }
+#options button { display: block; width: 100%; text-align: left; text-decoration: none; border: 1px solid #000; border-top: 0; padding: 9px 12px; }
+#options button:hover, #options button:focus-visible { background: #000; color: #fff; }
+#options small { display: block; }
+#options .wait { border: 1px solid #000; border-top: 0; padding: 12px; position: relative; overflow: hidden; }
+#options .wait::after { content: ''; position: absolute; left: 0; bottom: 0; width: 35%; height: 4px; background: #000; animation: slide 1s ease-in-out infinite alternate; }
+@keyframes slide { to { left: 65%; } }
+@media (prefers-reduced-motion: reduce) { #options .wait::after { animation: none; width: 100%; } }
+#note { min-height: 44px; padding: 10px 0; }
+#result { font-weight: 700; }
+#foot { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+#foot .main { background: #000; color: #fff; text-decoration: none; padding: 12px 20px; }
+a { color: inherit; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <p>Name something the current Wikipedia article links to. Reach the end in as few steps as you can.</p>
+  <ol id="path"></ol>
+  <div id="play">
+    <input id="guess" aria-label="Your next topic" placeholder="Next topic" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div id="options"></div>
+    <p id="note" role="status"></p>
+  </div>
+  <ol id="goal"></ol>
+  <p id="result" role="status"></p>
+  <p id="routes"></p>
+  <div id="foot">
+    <button id="next" class="main">Another pair</button>
+    <button id="retry">Try again</button>
+    <button id="hint">Show me some links</button>
+    <button id="back">Step back</button>
+    <button id="quit">Give up</button>
+    <span id="misses"></span>
+  </div>
+</main>
+<script src="pairs.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// ---- Wikipedia. Everything is compared by page id with redirects resolved, so "Napoleon I" counts as "Napoleon".
+async function api(params) {
+  const r = await fetch('https://en.wikipedia.org/w/api.php?' + new URLSearchParams({ action: 'query', format: 'json', formatversion: 2, origin: '*', redirects: 1, ...params }));
+  if (!r.ok) throw Error(r.status);
+  const j = await r.json();
+  if (j.error) throw Error(j.error.code);
+  return j;
+}
+const page = p => ({ id: p.pageid, title: p.title, desc: p.description || '' });
+const lookup = async titles => (await api({ titles: titles.join('|'), prop: 'description' })).query.pages.map(page);
+
+// All article ids a page links to. Must be complete before anything is called a miss.
+const cache = new Map();
+function linksOf(id) {
+  if (!cache.has(id)) {
+    const load = (async () => {
+      const ids = new Set();
+      let more = {};
+      do {
+        const j = await api({ pageids: id, generator: 'links', gplnamespace: 0, gpllimit: 'max', ...more });
+        for (const p of j.query?.pages || []) if (p.pageid) ids.add(p.pageid);
+        more = j.continue;
+      } while (more);
+      return ids;
+    })();
+    cache.set(id, load);
+    load.catch(() => cache.delete(id)); // failed loads can be retried
+  }
+  return cache.get(id);
+}
+// Six well-known topics the current article links to. Same six for everyone. At the start, one is always a bridge.
+// ponytail: article length stands in for "well known"; use page views if the picks feel obscure.
+async function hintsFor(g) {
+  const here = g.path.at(-1), atStart = g.path.length === 1, taken = new Set(g.path.map(p => p.id));
+  const ids = [...await linksOf(here.id)].filter(id => !taken.has(id)).sort((a, b) => a - b);
+  const sample = ids.filter((_, i) => i % Math.ceil(ids.length / 50) === 0);
+  const [bridges, pool] = await Promise.all([atStart ? lookup(g.pair.via) : [],
+    sample.length ? api({ pageids: sample.join('|'), prop: 'description|info|pageprops', ppprop: 'disambiguation' }).then(j => j.query.pages) : []]);
+  const bridge = bridges.filter(p => ids.includes(p.id)).slice(0, 1);
+  const rest = pool.filter(p => p.pageid && !p.pageprops && !/^\d|^List of|\(identifier\)/.test(p.title) && p.pageid !== bridge[0]?.id)
+    .sort((a, b) => b.length - a.length).slice(0, 6 - bridge.length).map(page);
+  return [...bridge, ...rest].sort((a, b) => a.title.localeCompare(b.title));
+}
+async function suggest(text) {
+  const j = await api({ generator: 'prefixsearch', gpssearch: text, gpslimit: 7, prop: 'description|pageprops', ppprop: 'disambiguation' });
+  return (j.query?.pages || []).filter(p => p.pageid && !p.pageprops).sort((a, b) => a.index - b.index).slice(0, 5).map(page);
+}
+
+// ---- game
+const BUSY = 'Couldn’t reach Wikipedia. That didn’t count, so try again.';
+let G;
+
+async function start(n) {
+  const g = G = { n, pair: PAIRS[n], path: [], goal: null, misses: 0, tried: new Set(), hinted: new Set(), busy: true, over: '', note: '' };
+  clearInput();
+  draw();
+  try {
+    const found = await lookup([g.pair.from, g.pair.to]);
+    if (G !== g) return;
+    g.path = [found.find(p => p.title === g.pair.from)];
+    g.goal = found.find(p => p.title === g.pair.to);
+    linksOf(g.path[0].id).catch(() => {});
+  } catch { if (G === g) { g.note = 'Couldn’t reach Wikipedia.'; g.failed = true; } }
+  if (G !== g) return;
+  g.busy = false;
+  draw();
+  if (g.goal) $('guess').focus({ preventScroll: true });
+}
+
+async function guess(to) {
+  const g = G, here = g.path.at(-1);
+  if (g.busy || g.over) return;
+  clearInput();
+  if (g.path.some(p => p.id === to.id)) { g.note = `${to.title} is already in your chain.`; return draw(); }
+  if (g.tried.has(here.id + '>' + to.id)) { g.note = `You already tried ${to.title} from here.`; return draw(); }
+  g.busy = true; g.note = `Checking ${to.title}…`; draw();
+  try {
+    if (!(await linksOf(here.id)).has(to.id)) {
+      g.tried.add(here.id + '>' + to.id);
+      g.misses++;
+      g.note = `${here.title} doesn’t link to ${to.title}.`;
+    } else {
+      const last = to.id === g.goal.id || (await linksOf(to.id)).has(g.goal.id); // finish by itself once the end is one link away
+      g.path.push(to);
+      if (last) { if (to.id !== g.goal.id) g.path.push(g.goal); g.over = 'won'; }
+      g.note = last ? '' : `Yes. Now, what does ${to.title} link to?`;
+    }
+  } catch { g.note = BUSY; }
+  if (G !== g) return;
+  g.busy = false;
+  draw();
+  if (!g.over) $('guess').focus({ preventScroll: true });
+}
+
+async function hint() {
+  const g = G, here = g.path.at(-1);
+  clearInput();
+  g.busy = true; g.note = ''; draw(); showWait('Finding some links…');
+  let found;
+  try { found = await hintsFor(g); } catch { g.note = BUSY; }
+  if (G !== g) return;
+  g.busy = false;
+  if (found?.length) { g.hinted.add(here.id); g.note = `${here.title} links to all of these. Which one gets you closer?`; }
+  else if (found) g.note = `${here.title} doesn’t link anywhere useful.`;
+  draw();
+  showOptions(found || []);
+}
+
+function draw() {
+  const g = G, { from, to, via } = g.pair;
+  $('title').textContent = `${from} → ${to}`;
+  document.title = `${from} → ${to}`;
+  const row = p => {
+    const li = el('li'), b = el('b');
+    if (g.over) { const a = el('a', p.title); a.href = 'https://en.wikipedia.org/?curid=' + p.id; a.target = '_blank'; a.rel = 'noopener'; b.append(a); }
+    else b.textContent = p.title;
+    li.append(b, el('small', p.desc));
+    return li;
+  };
+  const won = g.over === 'won';
+  $('path').replaceChildren(...(won ? g.path.slice(0, -1) : g.path).map(row));
+  $('goal').replaceChildren(...(g.goal ? [row(g.goal)] : []));
+  $('play').hidden = !!g.over || !g.goal;
+  $('guess').disabled = g.busy;
+  const steps = g.path.length - 1;
+  $('note').textContent = g.note;
+  $('result').textContent = won ? `Connected in ${plural(steps, 'step', 'steps')}, with ${plural(g.misses, 'miss', 'misses')}${g.hinted.size ? ` and ${plural(g.hinted.size, 'hint', 'hints')}` : ''}.` : g.failed ? g.note : g.goal ? '' : 'Loading…';
+  const others = via.filter(v => !g.path.some(p => p.title === v)).join(', ');
+  $('routes').textContent = !g.over ? '' : won && steps === 2 ? `That’s the shortest possible.${others && ` Also works: ${others}.`}` : `It can be done in 2 steps, through ${via.join(' or ')}.`;
+  $('misses').textContent = g.over || !g.misses ? '' : plural(g.misses, 'miss', 'misses');
+  $('next').hidden = !g.over;
+  $('retry').hidden = !g.failed && !g.over;
+  $('back').hidden = !!g.over || g.path.length < 2;
+  $('quit').hidden = !!g.over || !g.goal;
+  $('hint').hidden = !!g.over || !g.goal || g.misses < 3;
+  $('hint').disabled = $('back').disabled = $('quit').disabled = g.busy;
+}
+
+// ---- input
+function showWait(text) { const p = el('p', text); p.className = 'wait'; $('options').replaceChildren(p); }
+function showOptions(list) { $('options').replaceChildren(...list.map(p => { const b = el('button', p.title); b.append(el('small', p.desc)); b.onclick = () => guess(p); return b; })); }
+let timer, asked = 0, enter = false;
+function clearInput() { clearTimeout(timer); asked++; enter = false; $('guess').value = ''; $('options').replaceChildren(); }
+$('guess').addEventListener('input', () => {
+  const text = $('guess').value.trim(), mine = ++asked;
+  clearTimeout(timer);
+  enter = false;
+  $('options').replaceChildren();
+  if (text.length < 2) return;
+  showWait('Searching Wikipedia…');
+  timer = setTimeout(async () => {
+    let found;
+    try { found = await suggest(text); } catch { if (mine === asked) { $('options').replaceChildren(); $('note').textContent = BUSY; } return; }
+    if (mine !== asked) return; // typed something else since
+    if (enter && found[0]) return guess(found[0]);
+    $('note').textContent = found.length ? G.note : 'No article starts with that.';
+    showOptions(found);
+  }, 250);
+});
+$('guess').addEventListener('keydown', e => {
+  const first = $('options').querySelector('button');
+  if (e.key === 'Enter') { if (first) first.click(); else enter = true; }
+  if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); }
+});
+$('options').addEventListener('keydown', e => {
+  const to = { ArrowDown: document.activeElement.nextSibling, ArrowUp: document.activeElement.previousSibling || $('guess') }[e.key];
+  if (to) { e.preventDefault(); to.focus(); }
+});
+$('back').onclick = () => { const gone = G.path.pop(); G.misses++; G.note = `Back to ${G.path.at(-1).title}. Leaving ${gone.title} counts as a miss.`; clearInput(); draw(); $('guess').focus(); };
+$('hint').onclick = hint;
+$('quit').onclick = () => { G.over = 'quit'; G.path.length = 1; clearInput(); draw(); };
+$('next').onclick = () => { location.hash = (G.n + 1) % PAIRS.length + 1; };
+$('retry').onclick = () => start(G.n);
+const fromHash = () => { const n = location.hash.slice(1) - 1; start(PAIRS[n] ? n : 0); };
+addEventListener('hashchange', fromHash);
+fromHash();
+</script>
+</body>
+</html>
