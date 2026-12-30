@@ -31,6 +31,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid #000; outline-offset:
 #result { font-weight: 700; }
 #foot { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
 #foot .main { background: #000; color: #fff; text-decoration: none; padding: 12px 20px; }
+textarea { font: 14px/1.5 ui-monospace, Menlo, monospace; width: 100%; margin-top: 12px; padding: 10px; border: 1px solid #000; border-radius: 0; }
 a { color: inherit; }
 [hidden] { display: none !important; }
 </style>
@@ -48,8 +49,10 @@ a { color: inherit; }
   <ol id="goal"></ol>
   <p id="result" role="status"></p>
   <p id="routes"></p>
+  <textarea id="shared" rows="4" readonly aria-label="Your result" hidden></textarea>
   <div id="foot">
-    <button id="next" class="main">Another pair</button>
+    <button id="copy" class="main">Copy result</button>
+    <button id="next">Another pair</button>
     <button id="retry">Try again</button>
     <button id="hint">Show me some links</button>
     <button id="back">Step back</button>
@@ -61,6 +64,7 @@ a { color: inherit; }
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
+const slug = p => `${p.from}-to-${p.to}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // ---- Wikipedia. Everything is compared by page id with redirects resolved, so "Napoleon I" counts as "Napoleon".
@@ -116,7 +120,7 @@ const BUSY = 'Couldn’t reach Wikipedia. That didn’t count, so try again.';
 let G;
 
 async function start(n) {
-  const g = G = { n, pair: PAIRS[n], path: [], goal: null, misses: 0, tried: new Set(), hinted: new Set(), busy: true, over: '', note: '' };
+  const g = G = { n, pair: PAIRS[n], path: [], goal: null, misses: 0, marks: '', tried: new Set(), hinted: new Set(), busy: true, over: '', note: '' };
   clearInput();
   draw();
   try {
@@ -143,11 +147,13 @@ async function guess(to) {
     if (!(await linksOf(here.id)).has(to.id)) {
       g.tried.add(here.id + '>' + to.id);
       g.misses++;
+      g.marks += '⬜';
       g.note = `${here.title} doesn’t link to ${to.title}.`;
     } else {
       const last = to.id === g.goal.id || (await linksOf(to.id)).has(g.goal.id); // finish by itself once the end is one link away
       g.path.push(to);
-      if (last) { if (to.id !== g.goal.id) g.path.push(g.goal); g.over = 'won'; }
+      g.marks += '⬛';
+      if (last) { if (to.id !== g.goal.id) { g.path.push(g.goal); g.marks += '⬛'; } g.over = 'won'; }
       g.note = last ? '' : `Yes. Now, what does ${to.title} link to?`;
     }
   } catch { g.note = BUSY; }
@@ -171,6 +177,8 @@ async function hint() {
   showOptions(found || []);
 }
 
+const summary = g => `Connected in ${plural(g.path.length - 1, 'step', 'steps')}, with ${plural(g.misses, 'miss', 'misses')}${g.hinted.size ? ` and ${plural(g.hinted.size, 'hint', 'hints')}` : ''}.`;
+
 function draw() {
   const g = G, { from, to, via } = g.pair;
   $('title').textContent = `${from} → ${to}`;
@@ -189,11 +197,14 @@ function draw() {
   $('guess').disabled = g.busy;
   const steps = g.path.length - 1;
   $('note').textContent = g.note;
-  $('result').textContent = won ? `Connected in ${plural(steps, 'step', 'steps')}, with ${plural(g.misses, 'miss', 'misses')}${g.hinted.size ? ` and ${plural(g.hinted.size, 'hint', 'hints')}` : ''}.` : g.failed ? g.note : g.goal ? '' : 'Loading…';
+  $('result').textContent = won ? summary(g) : g.failed ? g.note : g.goal ? '' : 'Loading…';
   const others = via.filter(v => !g.path.some(p => p.title === v)).join(', ');
   $('routes').textContent = !g.over ? '' : won && steps === 2 ? `That’s the shortest possible.${others && ` Also works: ${others}.`}` : `It can be done in 2 steps, through ${via.join(' or ')}.`;
   $('misses').textContent = g.over || !g.misses ? '' : plural(g.misses, 'miss', 'misses');
   $('next').hidden = !g.over;
+  $('copy').hidden = !won;
+  $('copy').textContent = 'Copy result';
+  $('shared').hidden = true;
   $('retry').hidden = !g.failed && !g.over;
   $('back').hidden = !!g.over || g.path.length < 2;
   $('quit').hidden = !!g.over || !g.goal;
@@ -231,12 +242,17 @@ $('options').addEventListener('keydown', e => {
   const to = { ArrowDown: document.activeElement.nextSibling, ArrowUp: document.activeElement.previousSibling || $('guess') }[e.key];
   if (to) { e.preventDefault(); to.focus(); }
 });
-$('back').onclick = () => { const gone = G.path.pop(); G.misses++; G.note = `Back to ${G.path.at(-1).title}. Leaving ${gone.title} counts as a miss.`; clearInput(); draw(); $('guess').focus(); };
+$('back').onclick = () => { const gone = G.path.pop(); G.misses++; G.marks += '⬜'; G.note = `Back to ${G.path.at(-1).title}. Leaving ${gone.title} counts as a miss.`; clearInput(); draw(); $('guess').focus(); };
 $('hint').onclick = hint;
 $('quit').onclick = () => { G.over = 'quit'; G.path.length = 1; clearInput(); draw(); };
-$('next').onclick = () => { location.hash = (G.n + 1) % PAIRS.length + 1; };
+$('next').onclick = () => { location.hash = slug(PAIRS[(G.n + 1) % PAIRS.length]); };
+$('copy').onclick = async () => {
+  const text = `${G.pair.from} → ${G.pair.to}\n${G.marks}\n${summary(G)}\n${location.href.split(/[?#]/)[0]}#${slug(G.pair)}`;
+  try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
+  catch { $('shared').value = text; $('shared').hidden = false; $('shared').select(); }
+};
 $('retry').onclick = () => start(G.n);
-const fromHash = () => { const n = location.hash.slice(1) - 1; start(PAIRS[n] ? n : 0); };
+const fromHash = () => start(Math.max(0, PAIRS.findIndex(p => '#' + slug(p) === location.hash)));
 addEventListener('hashchange', fromHash);
 fromHash();
 </script>
