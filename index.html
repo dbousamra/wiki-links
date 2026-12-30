@@ -220,7 +220,7 @@ $('guess').addEventListener('input', () => {
     if (enter && found[0]) return guess(found[0]);
     $('note').textContent = found.length ? G.note : 'No article starts with that.';
     showOptions(found);
-  }, 250);
+  }, 400); // wait for a pause in typing: Wikipedia limits rapid requests
 });
 $('guess').addEventListener('keydown', e => {
   const first = $('options').querySelector('button');
