@@ -8,5 +8,14 @@ const PAIRS = [
   { from: 'Vodka', to: 'Joseph Stalin', via: ['Soviet Union', 'Moscow', 'Russia'] },
   { from: 'Submarine', to: 'Cuban Missile Crisis', via: ['Cold War', 'Nuclear weapon', 'United States Navy'] },
   { from: 'Samurai', to: 'Hiroshima', via: ['Japan', 'Kyoto'] },
+  // Harder: the topics are further apart, usually with one good bridge. `route` is a known way through that takes 3 steps.
+  { from: 'Piano', to: 'Elephant', via: ['Ivory'] },
+  { from: 'Penguin', to: 'Charles Darwin', via: ['Galápagos Islands'] },
+  { from: 'Bicycle', to: 'Apollo 11', via: ['Wright brothers'] },
+  { from: 'Potato', to: 'Queen Victoria', via: ['Great Famine (Ireland)'] },
+  { from: 'Whale', to: 'William Shakespeare', via: ['Moby-Dick'] },
+  { from: 'Chess', to: 'Genghis Khan', via: ['Silk Road'] },
+  { from: 'Tulip', to: 'Cape Town', via: ['Dutch East India Company'] },
+  { from: 'Vampire', to: 'Computer', route: ['Lord Byron', 'Ada Lovelace'] },
 ];
 if (typeof module !== 'undefined') module.exports = PAIRS;

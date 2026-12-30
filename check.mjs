@@ -9,20 +9,30 @@ const get = async o => {
   throw Error('Wikipedia is rate limiting; try later');
 };
 let bad = 0;
-for (const { from, to, via } of PAIRS.slice(...process.argv.slice(2).map(Number))) {
+async function linksOf(title) {
   const ids = new Set();
   let more = {};
   do {
-    const j = await get({ titles: from, generator: 'links', gplnamespace: 0, gpllimit: 'max', ...more });
+    const j = await get({ titles: title, generator: 'links', gplnamespace: 0, gpllimit: 'max', ...more });
     j.query.pages.forEach(p => p.pageid && ids.add(p.pageid));
     more = j.continue;
   } while (more);
+  return ids;
+}
+// `node check.mjs 7` starts from the 8th pair.
+for (const { from, to, via, route } of PAIRS.slice(...process.argv.slice(2).map(Number))) {
+  const ids = await linksOf(from), last = via || [route.at(-1)];
   const [goal] = (await get({ titles: to, prop: 'redirects', rdlimit: 49, rdnamespace: 0 })).query.pages;
   const names = [goal.title, ...(goal.redirects || []).map(r => r.title)];
-  const mids = (await get({ titles: via.join('|'), prop: 'links', pltitles: names.join('|'), pllimit: 'max' })).query.pages;
+  const mids = (await get({ titles: last.join('|'), prop: 'links', pltitles: names.join('|'), pllimit: 'max' })).query.pages;
   const problems = [goal.title !== to && `"${to}" is really "${goal.title}"`, ids.has(goal.pageid) && 'linked directly',
-    ...via.map(v => { const p = mids.find(p => p.title === v); return !(p && ids.has(p.pageid) && p.links) && `${v} doesn’t connect them`; })].filter(Boolean);
-  bad += problems.length;
-  console.log(`${from} → ${to}: ${problems.join('; ') || 'ok'}`);
+    ...last.map(v => { const p = mids.find(p => p.title === v); return !(p && p.links && (route || ids.has(p.pageid))) && `${v} doesn’t connect them`; })];
+  for (let i = 0; route && i < route.length; i++) {
+    const [p] = (await get({ titles: route[i] })).query.pages;
+    if (p.title !== route[i] || !(i ? await linksOf(route[i - 1]) : ids).has(p.pageid)) problems.push(`no link to ${route[i]}`);
+  }
+  const found = problems.filter(Boolean);
+  bad += found.length;
+  console.log(`${from} → ${to}: ${found.join('; ') || 'ok'}`);
 }
 process.exit(bad ? 1 : 0);

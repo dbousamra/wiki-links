@@ -52,11 +52,11 @@ a { color: inherit; }
   <textarea id="shared" rows="4" readonly aria-label="Your result" hidden></textarea>
   <div id="foot">
     <button id="copy" class="main">Copy result</button>
-    <button id="next">Another pair</button>
     <button id="retry">Try again</button>
     <button id="hint">Show me some links</button>
     <button id="back">Step back</button>
     <button id="quit">Give up</button>
+    <button id="next">Another pair</button>
     <span id="misses"></span>
   </div>
 </main>
@@ -97,13 +97,16 @@ function linksOf(id) {
   }
   return cache.get(id);
 }
-// Six well-known topics the current article links to. Same six for everyone. At the start, one is always a bridge.
+// Known ways through a pair, as lists of the topics in between.
+const known = p => p.route ? [p.route] : p.via.map(v => [v]);
+// Six well-known topics the current article links to. Same six for everyone. On a known way through, one is always the next step.
 // ponytail: article length stands in for "well known"; use page views if the picks feel obscure.
 async function hintsFor(g) {
-  const here = g.path.at(-1), atStart = g.path.length === 1, taken = new Set(g.path.map(p => p.id));
+  const here = g.path.at(-1), taken = new Set(g.path.map(p => p.id));
   const ids = [...await linksOf(here.id)].filter(id => !taken.has(id)).sort((a, b) => a - b);
   const sample = ids.filter((_, i) => i % Math.ceil(ids.length / 50) === 0);
-  const [bridges, pool] = await Promise.all([atStart ? lookup(g.pair.via) : [],
+  const nexts = known(g.pair).map(way => way[[g.pair.from, ...way].indexOf(here.title)]).filter(Boolean);
+  const [bridges, pool] = await Promise.all([nexts.length ? lookup(nexts) : [],
     sample.length ? api({ pageids: sample.join('|'), prop: 'description|info|pageprops', ppprop: 'disambiguation' }).then(j => j.query.pages) : []]);
   const bridge = bridges.filter(p => ids.includes(p.id)).slice(0, 1);
   const rest = pool.filter(p => p.pageid && !p.pageprops && !/^\d|^List of|\(identifier\)/.test(p.title) && p.pageid !== bridge[0]?.id)
@@ -180,7 +183,7 @@ async function hint() {
 const summary = g => `Connected in ${plural(g.path.length - 1, 'step', 'steps')}, with ${plural(g.misses, 'miss', 'misses')}${g.hinted.size ? ` and ${plural(g.hinted.size, 'hint', 'hints')}` : ''}.`;
 
 function draw() {
-  const g = G, { from, to, via } = g.pair;
+  const g = G, { from, to } = g.pair;
   $('title').textContent = `${from} → ${to}`;
   document.title = `${from} → ${to}`;
   const row = p => {
@@ -198,10 +201,10 @@ function draw() {
   const steps = g.path.length - 1;
   $('note').textContent = g.note;
   $('result').textContent = won ? summary(g) : g.failed ? g.note : g.goal ? '' : 'Loading…';
-  const others = via.filter(v => !g.path.some(p => p.title === v)).join(', ');
-  $('routes').textContent = !g.over ? '' : won && steps === 2 ? `That’s the shortest possible.${others && ` Also works: ${others}.`}` : `It can be done in 2 steps, through ${via.join(' or ')}.`;
+  const others = known(g.pair).filter(w => !g.path.some(p => p.title === w[0])).map(w => w.join(' → '));
+  $('routes').textContent = !g.over ? '' : won && steps === 2 ? `That’s the shortest possible.${others.length ? ` ${g.pair.route ? 'Another way' : 'Also works'}: ${others.join(', ')}.` : ''}`
+    : `${g.pair.route ? 'One way' : 'It can be done in 2 steps'}, through ${known(g.pair).map(w => w.join(' and then ')).join(' or ')}.`.replace('One way,', 'One way is');
   $('misses').textContent = g.over || !g.misses ? '' : plural(g.misses, 'miss', 'misses');
-  $('next').hidden = !g.over;
   $('copy').hidden = !won;
   $('copy').textContent = 'Copy result';
   $('shared').hidden = true;
