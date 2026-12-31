@@ -11,6 +11,10 @@ body { font: 17px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #00
 h1 { font-size: 32px; line-height: 1.1; letter-spacing: -.03em; margin-bottom: 10px; text-wrap: balance; }
 ol { list-style: none; padding: 0; }
 #path { margin-top: 28px; }
+#ladder { display: flex; align-items: center; gap: 12px; font-size: 14px; margin-bottom: 28px; white-space: nowrap; }
+#rungs { flex: 1; display: flex; gap: 3px; }
+#rungs i { flex: 1; height: 10px; border: 1px solid #000; }
+#climbed:not(:empty) { margin-top: 8px; }
 li { padding: 10px 0; border-top: 1px solid #000; }
 li b { font-size: 20px; display: block; line-height: 1.25; }
 #goal { border-bottom: 1px solid #000; margin-bottom: 16px; }
@@ -38,6 +42,7 @@ a { color: inherit; }
 </head>
 <body>
 <main>
+  <div id="ladder"><b id="level"></b><span id="rungs" aria-hidden="true"></span><span id="tier"></span></div>
   <h1 id="title"></h1>
   <p>Name something the current Wikipedia article links to. Reach the end in as few steps as you can.</p>
   <ol id="path"></ol>
@@ -49,7 +54,8 @@ a { color: inherit; }
   <ol id="goal"></ol>
   <p id="result" role="status"></p>
   <p id="routes"></p>
-  <textarea id="shared" rows="4" readonly aria-label="Your result" hidden></textarea>
+  <p id="climbed" role="status"></p>
+  <textarea id="shared" rows="8" readonly aria-label="Your result" hidden></textarea>
   <div id="foot">
     <button id="copy" class="main">Copy result</button>
     <button id="retry">Try again</button>
@@ -118,12 +124,50 @@ async function suggest(text) {
   return (j.query?.pages || []).filter(p => p.pageid && !p.pageprops).sort((a, b) => a.index - b.index).slice(0, 5).map(page);
 }
 
+// ---- ladder: 10 levels, 3 wins each. Higher levels draw harder pairs, in random order.
+const LEVELS = 10, WINS = 3, TOP = LEVELS * WINS;
+const TIERS = ['Easy', 'Medium', 'Hard'];
+const tierOf = p => p.route || p.via.length < 2 ? 2 : p.via.length < 3 ? 1 : 0; // fewer known ways through = harder
+const level = () => Math.min(LEVELS, Math.floor(me.points / WINS) + 1);
+const levelTier = () => level() <= 3 ? 0 : level() <= 6 ? 1 : 2;
+let me = { points: 0, seen: [], done: [] }; // seen: already dealt. done: already counted, so replays can't climb.
+try { me = { ...me, ...JSON.parse(localStorage.getItem('wiki-links')) }; } catch {}
+const save = () => { try { localStorage.setItem('wiki-links', JSON.stringify(me)); } catch {} };
+
+function randomPair() {
+  const pool = PAIRS.filter(p => me.points >= TOP || tierOf(p) === levelTier()).map(slug);
+  let left = pool.filter(s => !me.seen.includes(s));
+  if (!left.length) { // dealt them all: go round again, and let them count again
+    left = pool.filter(s => s !== me.seen.at(-1));
+    me.seen = me.seen.filter(s => !pool.includes(s));
+    me.done = me.done.filter(s => !pool.includes(s));
+  }
+  return left[Math.floor(Math.random() * left.length)];
+}
+// The first result on a pair counts. Giving up costs a win but never a level. Returns what to tell the player.
+function climb(pair, won) {
+  const s = slug(pair), before = level(), tier = levelTier();
+  if (me.done.includes(s)) return 'You’ve already played this pair, so it doesn’t count towards your level.';
+  me.done.push(s);
+  if (won && me.points >= TOP) { save(); return 'You’re at the top of the ladder.'; }
+  if (won) me.points++;
+  else if (me.points % WINS) me.points--;
+  else { save(); return ''; }
+  save();
+  if (!won) return 'Giving up cost you one win.';
+  if (me.points >= TOP) return 'You’ve climbed the whole ladder.';
+  if (level() > before) return `You reached level ${level()}.${levelTier() > tier ? ' The pairs get harder from here.' : ''}`;
+  return `${plural(WINS - me.points % WINS, 'more win', 'more wins')} to reach level ${level() + 1}.`;
+}
+
 // ---- game
 const BUSY = 'Couldn’t reach Wikipedia. That didn’t count, so try again.';
 let G;
 
 async function start(n) {
-  const g = G = { n, pair: PAIRS[n], path: [], goal: null, misses: 0, marks: '', tried: new Set(), hinted: new Set(), busy: true, over: '', note: '' };
+  me.seen = [...me.seen.filter(s => s !== slug(PAIRS[n])), slug(PAIRS[n])];
+  save();
+  const g = G = { n, pair: PAIRS[n], path: [], goal: null, misses: 0, log: [], tried: new Set(), hinted: new Set(), busy: true, over: '', note: '', climbed: '' };
   clearInput();
   draw();
   try {
@@ -150,13 +194,13 @@ async function guess(to) {
     if (!(await linksOf(here.id)).has(to.id)) {
       g.tried.add(here.id + '>' + to.id);
       g.misses++;
-      g.marks += '⬜';
+      g.log.push(`⬜ ${to.title}`);
       g.note = `${here.title} doesn’t link to ${to.title}.`;
     } else {
       const last = to.id === g.goal.id || (await linksOf(to.id)).has(g.goal.id); // finish by itself once the end is one link away
       g.path.push(to);
-      g.marks += '⬛';
-      if (last) { if (to.id !== g.goal.id) { g.path.push(g.goal); g.marks += '⬛'; } g.over = 'won'; }
+      g.log.push(`⬛ ${to.title}`);
+      if (last) { if (to.id !== g.goal.id) { g.path.push(g.goal); g.log.push(`⬛ ${g.goal.title}`); } g.over = 'won'; g.climbed = climb(g.pair, true); }
       g.note = last ? '' : `Yes. Now, what does ${to.title} link to?`;
     }
   } catch { g.note = BUSY; }
@@ -184,6 +228,14 @@ const summary = g => `Connected in ${plural(g.path.length - 1, 'step', 'steps')}
 
 function draw() {
   const g = G, { from, to } = g.pair;
+  $('level').textContent = `Level ${level()}`;
+  $('rungs').replaceChildren(...Array.from({ length: LEVELS }, (_, i) => {
+    const rung = el('i'), full = Math.max(0, Math.min(1, me.points / WINS - i)) * 100;
+    rung.style.background = `linear-gradient(90deg, #000 ${full}%, #fff ${full}%)`;
+    return rung;
+  }));
+  $('tier').textContent = TIERS[tierOf(g.pair)];
+  $('climbed').textContent = g.climbed;
   $('title').textContent = `${from} → ${to}`;
   document.title = `${from} → ${to}`;
   const row = p => {
@@ -245,17 +297,21 @@ $('options').addEventListener('keydown', e => {
   const to = { ArrowDown: document.activeElement.nextSibling, ArrowUp: document.activeElement.previousSibling || $('guess') }[e.key];
   if (to) { e.preventDefault(); to.focus(); }
 });
-$('back').onclick = () => { const gone = G.path.pop(); G.misses++; G.marks += '⬜'; G.note = `Back to ${G.path.at(-1).title}. Leaving ${gone.title} counts as a miss.`; clearInput(); draw(); $('guess').focus(); };
+$('back').onclick = () => { const gone = G.path.pop(); G.misses++; G.log.push(`⬜ (back to ${G.path.at(-1).title})`); G.note = `Back to ${G.path.at(-1).title}. Leaving ${gone.title} counts as a miss.`; clearInput(); draw(); $('guess').focus(); };
 $('hint').onclick = hint;
-$('quit').onclick = () => { G.over = 'quit'; G.path.length = 1; clearInput(); draw(); };
-$('next').onclick = () => { location.hash = slug(PAIRS[(G.n + 1) % PAIRS.length]); };
+$('quit').onclick = () => { G.over = 'quit'; G.path.length = 1; G.climbed = climb(G.pair, false); clearInput(); draw(); };
+$('next').onclick = () => { location.hash = randomPair(); };
 $('copy').onclick = async () => {
-  const text = `${G.pair.from} → ${G.pair.to}\n${G.marks}\n${summary(G)}\n${location.href.split(/[?#]/)[0]}#${slug(G.pair)}`;
+  const text = `${G.pair.from} → ${G.pair.to}\n${G.log.join('\n')}\n${summary(G)} Level ${level()}.\n${location.href.split(/[?#]/)[0]}#${slug(G.pair)}`;
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
   catch { $('shared').value = text; $('shared').hidden = false; $('shared').select(); }
 };
 $('retry').onclick = () => start(G.n);
-const fromHash = () => start(Math.max(0, PAIRS.findIndex(p => '#' + slug(p) === location.hash)));
+const find = hash => PAIRS.findIndex(p => '#' + slug(p) === hash);
+function fromHash() {
+  if (find(location.hash) < 0) history.replaceState(null, '', '#' + randomPair()); // so a refresh keeps the same pair
+  start(find(location.hash));
+}
 addEventListener('hashchange', fromHash);
 fromHash();
 </script>
