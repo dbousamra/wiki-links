@@ -33,11 +33,12 @@ button:focus-visible, a:focus-visible { outline: 3px solid #000; outline-offset:
 @media (prefers-reduced-motion: reduce) { #options .wait::after { animation: none; width: 100%; } }
 #note { min-height: 44px; padding: 10px 0; }
 #result { font-weight: 700; }
-#foot { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
-#foot .main { background: #000; color: #fff; text-decoration: none; padding: 12px 20px; }
+#foot { display: flex; gap: 8px 24px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+#foot .main { order: -1; flex: 1 0 100%; background: #000; color: #fff; text-decoration: none; font-size: 20px; font-weight: 700; padding: 16px 20px; }
+#copy { flex: 1; border: 1px solid #000; text-decoration: none; padding: 12px 20px; }
 textarea { font: 14px/1.5 ui-monospace, Menlo, monospace; width: 100%; margin-top: 12px; padding: 10px; border: 1px solid #000; border-radius: 0; }
 a { color: inherit; }
-[hidden] { display: none !important; }
+[hidden], #misses:empty { display: none !important; }
 </style>
 </head>
 <body>
@@ -57,12 +58,12 @@ a { color: inherit; }
   <p id="climbed" role="status"></p>
   <textarea id="shared" rows="8" readonly aria-label="Your result" hidden></textarea>
   <div id="foot">
-    <button id="copy" class="main">Copy result</button>
+    <button id="copy">Copy result</button>
     <button id="retry">Try again</button>
     <button id="hint">Show me some links</button>
     <button id="back">Step back</button>
     <button id="quit">Give up</button>
-    <button id="next">Another pair</button>
+    <button id="next">Skip</button>
     <span id="misses"></span>
   </div>
 </main>
@@ -257,10 +258,12 @@ function draw() {
   $('routes').textContent = !g.over ? '' : won && steps === 2 ? `That’s the shortest possible.${others.length ? ` ${g.pair.route ? 'Another way' : 'Also works'}: ${others.join(', ')}.` : ''}`
     : `${g.pair.route ? 'One way' : 'It can be done in 2 steps'}, through ${known(g.pair).map(w => w.join(' and then ')).join(' or ')}.`.replace('One way,', 'One way is');
   $('misses').textContent = g.over || !g.misses ? '' : plural(g.misses, 'miss', 'misses');
+  $('next').textContent = g.over ? 'Next!' : 'Skip';
+  $('next').className = g.over ? 'main' : '';
   $('copy').hidden = !won;
   $('copy').textContent = 'Copy result';
   $('shared').hidden = true;
-  $('retry').hidden = !g.failed && !g.over;
+  $('retry').hidden = !g.failed && g.over !== 'quit';
   $('back').hidden = !!g.over || g.path.length < 2;
   $('quit').hidden = !!g.over || !g.goal;
   $('hint').hidden = !!g.over || !g.goal || g.misses < 3;
